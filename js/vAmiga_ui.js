@@ -23,7 +23,7 @@ let patch_kickemu_rom=null;
 
 const agnus_revs=['OCS_OLD','OCS','ECS_1MB','ECS_2MB','AGA'];
 const denise_revs=['OCS','ECS','AGA'];
-const bank_map_names=['A500','A1000','A2000A','A2000B','A1200'];
+const motherboard_names=['A500','A500P','A600','A1000','A2000A','A2000B','A1200','A3000','A4000'];
 const blitter_accuracy_labels = {
     '0': 'fast (no bus timing)',
     '1': 'fast (with bus timing)',
@@ -702,8 +702,9 @@ function message_handler_queue_worker(msg, data, data2)
         let cause = msg == "MSG_SNAPSHOT_RESTORED" ? "(snapshot)":"(workspace)";
         for(let key of [
             'OPT_BLITTER_ACCURACY', 'OPT_DRIVE_SPEED', 'OPT_CPU_REVISION',
-            'OPT_CPU_OVERCLOCKING', 'OPT_AGNUS_REVISION', 'OPT_DENISE_REVISION',
-            'OPT_CHIP_RAM', 'OPT_SLOW_RAM', 'OPT_FAST_RAM', 'OPT_MEM_BUS_WIDTH'
+            'OPT_CPU_OVERCLOCKING', 'OPT_CPU_COPROCESSOR', 'OPT_AGNUS_REVISION', 'OPT_DENISE_REVISION',
+            'OPT_CHIP_RAM', 'OPT_SLOW_RAM', 'OPT_FAST_RAM', 'OPT_MOBO_RAM',
+            'OPT_Z3_RAM', 'OPT_MOBO_MODEL'
         ]) {
             settings_value_causes[key] = cause;
         }
@@ -718,10 +719,9 @@ function message_handler_queue_worker(msg, data, data2)
         update_floppy_drive_speed_button(v, cause);
 
         v=wasm_get_config_item("CPU.REVISION");
-        if(v<=2)
-            $(`#button_OPT_CPU_REVISION`).text(`CPU=680${v}0 ${cause}`);
-        else
-            $(`#button_OPT_CPU_REVISION`).text(`CPU=fake 030 for Settlers map size 8`);
+        $(`#button_OPT_CPU_REVISION`).text(
+            `CPU=${get_hardware_display('OPT_CPU_REVISION', v)} ${cause}`
+        );
         
         v=wasm_get_config_item("CPU.OVERCLOCKING");
         $(`#button_OPT_CPU_OVERCLOCKING`).text(`${Math.round((v==0?1:v)*7.09)} MHz ${cause}`);
@@ -740,6 +740,10 @@ function message_handler_queue_worker(msg, data, data2)
         $(`#button_${"OPT_CHIP_RAM"}`).text(`chip ram=${format_ram(wasm_get_config_item('CHIP_RAM'))} ${cause}`);
         $(`#button_${"OPT_SLOW_RAM"}`).text(`slow ram=${format_ram(wasm_get_config_item('SLOW_RAM'))} ${cause}`);
         $(`#button_${"OPT_FAST_RAM"}`).text(`fast ram=${format_ram(wasm_get_config_item('FAST_RAM'))} ${cause}`);
+        update_hardware_button('OPT_MOBO_RAM', wasm_get_config_item('MOBO_RAM'));
+        update_hardware_button('OPT_Z3_RAM', wasm_get_config_item('Z3_RAM'));
+        update_hardware_button('OPT_CPU_COPROCESSOR', wasm_get_config_item('CPU.COPROCESSOR'));
+        update_mobo_ram_visibility();
     
         update_model_from_hardware();
 
@@ -2224,6 +2228,11 @@ function InitWrappers() {
     wasm_get_access_slow_size = Module.cwrap('wasm_get_access_slow_size', 'number');
     wasm_get_access_fast_size = Module.cwrap('wasm_get_access_fast_size', 'number');
     wasm_get_fast_base = Module.cwrap('wasm_get_fast_base', 'number');
+    wasm_get_access_mobo_size = Module.cwrap('wasm_get_access_mobo_size', 'number');
+    wasm_get_access_z3_size = Module.cwrap('wasm_get_access_z3_size', 'number');
+    wasm_get_mobo_base = Module.cwrap('wasm_get_mobo_base', 'number');
+    wasm_get_z3_base = Module.cwrap('wasm_get_z3_base', 'number');
+    wasm_get_port_width = Module.cwrap('wasm_get_port_width', 'number', ['number']);
     wasm_get_rom_size = Module.cwrap('wasm_get_rom_size', 'number');
     wasm_poke = Module.cwrap('wasm_poke', 'undefined', ['number', 'number']);
     wasm_has_disk = Module.cwrap('wasm_has_disk', 'number', ['string']);
@@ -3611,14 +3620,12 @@ function validate_hardware()
 }
 
 validate_hardware();
-wasm_configure("MEM_BUS_WIDTH", load_setting("OPT_MEM_BUS_WIDTH", "16"));
-wasm_configure(
-    "MEM_BANKMAP",
-    load_setting(
-        'OPT_MEM_BANKMAP',
-        load_setting('OPT_AGNUS_REVISION', 'ECS_1MB') === 'AGA' ? 'A1200' : 'A500'
-    )
+// Migrate the pre-v6 motherboard selection stored as a memory bank map.
+var default_mobo_model = load_setting(
+    'OPT_MEM_BANKMAP',
+    load_setting('OPT_AGNUS_REVISION', 'ECS_1MB') === 'AGA' ? 'A1200' : 'A500'
 );
+wasm_configure("MOBO_MODEL", load_setting('OPT_MOBO_MODEL', default_mobo_model));
 
 function bind_config_choice(key, name, values, default_value, value2text=null, text2value=null, targetElement=null, updated_func=null){
     value2text = value2text == null ? (t)=>t: value2text;
@@ -3734,14 +3741,20 @@ bind_config_choice(
 const CUSTOM_MODEL_KEY = 'CUSTOM';
 
 var amiga_models = {
-    "A1000": { name: "A1000", chipset: "OCS <span style='font-size: x-small; display: inline-block; line-height: 1.1; vertical-align: top'>early<br>rev.</span>", agnus: "OCS_OLD", denise: "OCS", chip: "512", slow: "0", fast: "0", cpu: "0", clock: "0", busWidth: "16", bankMap: "A1000" },
-    "A500_UNEXPANDED": { name: "A500", chipset: "OCS", agnus: "OCS", denise: "OCS", chip: "512", slow: "0", fast: "0", cpu: "0", clock: "0", busWidth: "16", bankMap: "A500" },
-    "A500_VANILLA": { name: "A500", chipset: "OCS", agnus: "OCS", denise: "OCS", chip: "512", slow: "512", fast: "0", cpu: "0", clock: "0", busWidth: "16", bankMap: "A500" },
-    "A500+_STOCK": { name: "A500+", chipset: "ECS", agnus: "ECS_2MB", denise: "ECS", chip: "1024", slow: "0", fast: "0", cpu: "0", clock: "0", busWidth: "16", bankMap: "A500" },
-    "A500+_BOOST": { name: "A500+", chipset: "ECS", agnus: "ECS_2MB", denise: "ECS", chip: "2048", slow: "0", fast: "2048", cpu: "0", clock: "0", busWidth: "16", bankMap: "A500" },
-    "A1200_STOCK": { name: "A1200", chipset: "AGA", agnus: "AGA", denise: "AGA", chip: "2048", slow: "0", fast: "0", cpu: "2", clock: "2", busWidth: "32", bankMap: "A1200" },
-    "A1200_BOOST": { name: "A1200", chipset: "AGA", agnus: "AGA", denise: "AGA", chip: "2048", slow: "0", fast: "8192", cpu: "2", clock: "4", busWidth: "32", bankMap: "A1200" }
+    "A1000": { name: "A1000", chipset: "OCS <span style='font-size: x-small; display: inline-block; line-height: 1.1; vertical-align: top'>early<br>rev.</span>", agnus: "OCS_OLD", denise: "OCS", chip: "512", slow: "0", fast: "0", cpu: "0", clock: "0", motherboard: "A1000" },
+    "A500_UNEXPANDED": { name: "A500", chipset: "OCS", agnus: "OCS", denise: "OCS", chip: "512", slow: "0", fast: "0", cpu: "0", clock: "0", motherboard: "A500" },
+    "A500_VANILLA": { name: "A500", chipset: "OCS", agnus: "OCS", denise: "OCS", chip: "512", slow: "512", fast: "0", cpu: "0", clock: "0", motherboard: "A500" },
+    "A500+_STOCK": { name: "A500+", chipset: "ECS", agnus: "ECS_2MB", denise: "ECS", chip: "1024", slow: "0", fast: "0", cpu: "0", clock: "0", motherboard: "A500P" },
+    "A500+_BOOST": { name: "A500+", chipset: "ECS", agnus: "ECS_2MB", denise: "ECS", chip: "2048", slow: "0", fast: "2048", cpu: "0", clock: "0", motherboard: "A500P" },
+    "A1200_STOCK": { name: "A1200", chipset: "AGA", agnus: "AGA", denise: "AGA", chip: "2048", slow: "0", fast: "0", cpu: "2", clock: "2", motherboard: "A1200" },
+    "A1200_BOOST": { name: "A1200", chipset: "AGA", agnus: "AGA", denise: "AGA", chip: "2048", slow: "0", fast: "8192", cpu: "2", clock: "4", motherboard: "A1200" },
+    "A3000": { name: "A3000", chipset: "ECS", agnus: "ECS_2MB", denise: "ECS", chip: "1024", slow: "0", fast: "0", mobo: "1024", z3: "0", cpu: "5", fpu: "2", clock: "4", motherboard: "A3000" },
+    "A4000": { name: "A4000", chipset: "AGA", agnus: "AGA", denise: "AGA", chip: "2048", slow: "0", fast: "0", mobo: "2048", z3: "0", cpu: "4", fpu: "2", clock: "4", motherboard: "A4000" }
 };
+
+function has_ramsey(motherboard) {
+    return motherboard === 'A3000' || motherboard === 'A4000';
+}
 
 function format_ram(kb) {
     let v = parseInt(kb);
@@ -3762,13 +3775,16 @@ function model_ram_display(m) {
     if (parseInt(m.chip) > 0) parts.push(`${format_ram(m.chip)} chip`);
     if (parseInt(m.slow) > 0) parts.push(`${format_ram(m.slow)} slow`);
     if (parseInt(m.fast) > 0) parts.push(`${format_ram(m.fast)} fast`);
+    if (parseInt(m.mobo) > 0) parts.push(`${format_ram(m.mobo)} mobo`);
+    if (parseInt(m.z3) > 0) parts.push(`${format_ram(m.z3)} z3`);
     return parts.length > 0 ? parts.join(' + ') : 'no ram';
 }
 
 function model_cpu_display(m) {
     let cpu = get_hardware_display('OPT_CPU_REVISION', parseInt(m.cpu));
     let clock = get_hardware_display('OPT_CPU_OVERCLOCKING', parseInt(m.clock));
-    return `${cpu} @ ${clock}`;
+    let fpu = parseInt(m.fpu ?? '0') > 0 ? ` + ${fpu_labels[parseInt(m.fpu)]}` : '';
+    return `${cpu}${fpu} @ ${clock}`;
 }
 
 function model_display(key) {
@@ -3799,6 +3815,25 @@ function chip_desc_lookup(map, t) {
     return found.length > 0 ? found[0].v : t;
 }
 
+const cpu_revision_labels = {
+    0: '68000',
+    1: '68010',
+    2: '68EC020',
+    3: '68020',
+    4: '68EC030',
+    5: '68030',
+    6: '68EC040',
+    7: '68LC040',
+    8: '68040'
+};
+const cpu_revision_values = Object.fromEntries(
+    Object.entries(cpu_revision_labels).map(([value, label]) => [label, Number(value)])
+);
+const fpu_labels = { 0: 'none', 1: '68881', 2: '68882' };
+const fpu_values = Object.fromEntries(
+    Object.entries(fpu_labels).map(([value, label]) => [label, Number(value)])
+);
+
 function get_hardware_display(key, value) {
     if (key == 'OPT_AGNUS_REVISION') {
         let found = agnus_map.filter(e => e.v === value);
@@ -3808,11 +3843,15 @@ function get_hardware_display(key, value) {
         let found = denise_map.filter(e => e.v === value);
         return found.length > 0 ? chip_desc_display(found[0].t) : value;
     }
-    if (key == 'OPT_CHIP_RAM' || key == 'OPT_SLOW_RAM' || key == 'OPT_FAST_RAM') {
+    if (key == 'OPT_CHIP_RAM' || key == 'OPT_SLOW_RAM' || key == 'OPT_FAST_RAM' ||
+        key == 'OPT_MOBO_RAM' || key == 'OPT_Z3_RAM') {
         return format_ram(value);
     }
     if (key == 'OPT_CPU_REVISION') {
-        return value == 4 ? `fake 030 for Settlers map size 8` : (68000 + value * 10);
+        return cpu_revision_labels[value] ?? value;
+    }
+    if (key == 'OPT_CPU_COPROCESSOR') {
+        return fpu_labels[value] ?? value;
     }
     if (key == 'OPT_CPU_OVERCLOCKING') {
         return Math.round((value == 0 ? 1 : value) * 7.09) + ' MHz';
@@ -3828,7 +3867,10 @@ function update_hardware_button(key, value, cause=settings_value_causes[key] || 
         'OPT_CHIP_RAM': 'chip ram',
         'OPT_SLOW_RAM': 'slow ram',
         'OPT_FAST_RAM': 'fast ram',
+        'OPT_MOBO_RAM': 'motherboard ram',
+        'OPT_Z3_RAM': 'Z3 ram',
         'OPT_CPU_REVISION': 'CPU',
+        'OPT_CPU_COPROCESSOR': 'FPU',
         'OPT_CPU_OVERCLOCKING': ''
     };
     let name = names[key] || '';
@@ -3848,8 +3890,12 @@ function sync_settings_from_core() {
     update_hardware_button('OPT_CHIP_RAM', wasm_get_config_item('CHIP_RAM'));
     update_hardware_button('OPT_SLOW_RAM', wasm_get_config_item('SLOW_RAM'));
     update_hardware_button('OPT_FAST_RAM', wasm_get_config_item('FAST_RAM'));
+    update_hardware_button('OPT_MOBO_RAM', wasm_get_config_item('MOBO_RAM'));
+    update_hardware_button('OPT_Z3_RAM', wasm_get_config_item('Z3_RAM'));
     update_hardware_button('OPT_CPU_REVISION', wasm_get_config_item('CPU.REVISION'));
     update_hardware_button('OPT_CPU_OVERCLOCKING', wasm_get_config_item('CPU.OVERCLOCKING'));
+    update_hardware_button('OPT_CPU_COPROCESSOR', wasm_get_config_item('CPU.COPROCESSOR'));
+    update_mobo_ram_visibility();
 
     $('#button_game_controller_type_choice').text(`button count=${joystick_button_count}`);
     document.querySelectorAll('.gc_choice_text').forEach(element => {
@@ -3884,7 +3930,7 @@ function remove_custom_model() {
 
 function show_current_model(model_key) {
     current_model = model_key;
-    $('#button_OPT_AMIGA_MODEL').html(`model=${model_display(model_key)}`);
+    $('#button_OPT_AMIGA_MODEL').html(model_display(model_key));
     $('#choose_OPT_AMIGA_MODEL a').removeClass('active');
     $(`#choose_OPT_AMIGA_MODEL a[data-model="${model_key}"]`).addClass('active');
 }
@@ -3892,6 +3938,9 @@ function show_current_model(model_key) {
 function apply_model(model_key) {
     let preset = amiga_models[model_key];
     if (!preset) return;
+    let mobo = preset.mobo ?? '0';
+    let z3 = preset.z3 ?? '0';
+    let fpu = preset.fpu ?? '0';
 
     let config_lines = [
         `AGNUS_REVISION=${preset.agnus}`,
@@ -3899,10 +3948,12 @@ function apply_model(model_key) {
         `CHIP_RAM=${preset.chip}`,
         `SLOW_RAM=${preset.slow}`,
         `FAST_RAM=${preset.fast}`,
+        `MOBO_RAM=${mobo}`,
+        `Z3_RAM=${z3}`,
         `CPU_REVISION=${preset.cpu}`,
         `CPU_OVERCLOCKING=${preset.clock}`,
-        `MEM_BUS_WIDTH=${preset.busWidth}`,
-        `MEM_BANKMAP=${preset.bankMap}`
+        `CPU_COPROCESSOR=${fpu}`,
+        `MOBO_MODEL=${preset.motherboard}`
     ].join('\n');
 
     let result = wasm_configure_multi(config_lines);
@@ -3913,8 +3964,9 @@ function apply_model(model_key) {
 
     for(let key of [
         'OPT_AGNUS_REVISION', 'OPT_DENISE_REVISION', 'OPT_CHIP_RAM',
-        'OPT_SLOW_RAM', 'OPT_FAST_RAM', 'OPT_CPU_REVISION',
-        'OPT_CPU_OVERCLOCKING', 'OPT_MEM_BUS_WIDTH', 'OPT_MEM_BANKMAP'
+        'OPT_SLOW_RAM', 'OPT_FAST_RAM', 'OPT_MOBO_RAM', 'OPT_Z3_RAM',
+        'OPT_CPU_REVISION', 'OPT_CPU_OVERCLOCKING', 'OPT_CPU_COPROCESSOR',
+        'OPT_MOBO_MODEL'
     ]) {
         delete settings_value_causes[key];
     }
@@ -3924,18 +3976,24 @@ function apply_model(model_key) {
     save_setting('OPT_CHIP_RAM', preset.chip);
     save_setting('OPT_SLOW_RAM', preset.slow);
     save_setting('OPT_FAST_RAM', preset.fast);
+    save_setting('OPT_MOBO_RAM', mobo);
+    save_setting('OPT_Z3_RAM', z3);
     save_setting('OPT_CPU_REVISION', preset.cpu);
     save_setting('OPT_CPU_OVERCLOCKING', preset.clock);
-    save_setting('OPT_MEM_BUS_WIDTH', preset.busWidth);
-    save_setting('OPT_MEM_BANKMAP', preset.bankMap);
+    save_setting('OPT_CPU_COPROCESSOR', fpu);
+    save_setting('OPT_MOBO_MODEL', preset.motherboard);
 
     update_hardware_button('OPT_AGNUS_REVISION', preset.agnus);
     update_hardware_button('OPT_DENISE_REVISION', preset.denise);
     update_hardware_button('OPT_CHIP_RAM', preset.chip);
     update_hardware_button('OPT_SLOW_RAM', preset.slow);
     update_hardware_button('OPT_FAST_RAM', preset.fast);
+    update_hardware_button('OPT_MOBO_RAM', mobo);
+    update_hardware_button('OPT_Z3_RAM', z3);
     update_hardware_button('OPT_CPU_REVISION', preset.cpu);
     update_hardware_button('OPT_CPU_OVERCLOCKING', preset.clock);
+    update_hardware_button('OPT_CPU_COPROCESSOR', fpu);
+    update_mobo_ram_visibility();
 
     if (model_key !== CUSTOM_MODEL_KEY) remove_custom_model();
     show_current_model(model_key);
@@ -3952,9 +4010,12 @@ function update_model_from_hardware(preset=null) {
     let chip_v = String(wasm_get_config_item('CHIP_RAM'));
     let slow_v = String(wasm_get_config_item('SLOW_RAM'));
     let fast_v = String(wasm_get_config_item('FAST_RAM'));
+    let mobo_v = String(wasm_get_config_item('MOBO_RAM'));
+    let z3_v = String(wasm_get_config_item('Z3_RAM'));
 
     let clock_v = String(wasm_get_config_item('CPU.OVERCLOCKING'));
-    let bankMap_v = bank_map_names[wasm_get_config_item('MEM.BANKMAP')] || 'A500';
+    let fpu_v = String(wasm_get_config_item('CPU.COPROCESSOR'));
+    let motherboard_v = motherboard_names[wasm_get_config_item('MOBO.MODEL')] || 'A500';
 
     // Keep the dedicated FAST RAM UI in sync with the core. In case it was altered by the Core due to AROS which needs 1MB
     // The stored setting is never touched here: during startup this runs before the
@@ -3970,24 +4031,21 @@ function update_model_from_hardware(preset=null) {
         let m = amiga_models[key];
         if (m.agnus === agnus && m.denise === denise &&
             m.chip === chip_v && m.slow === slow_v && m.fast === fast_v &&
+            (m.mobo ?? '0') === mobo_v && (m.z3 ?? '0') === z3_v &&
             String(m.cpu) === cpu && String(m.clock) === clock_v &&
-            m.busWidth === String(wasm_get_config_item('MEM.BUS_WIDTH')) &&
-            m.bankMap === bankMap_v) {
+            (m.fpu ?? '0') === fpu_v &&
+            m.motherboard === motherboard_v) {
             remove_custom_model();
             show_current_model(key);
             return;
         }
     }
 
-    let base = null;
-    for (let key in amiga_models) {
-        if (key === CUSTOM_MODEL_KEY) continue;
-        let m = amiga_models[key];
-        if (m.agnus === agnus && m.denise === denise) {
-            base = m;
-            break;
-        }
-    }
+    let candidates = Object.keys(amiga_models)
+        .filter(key => key !== CUSTOM_MODEL_KEY)
+        .map(key => amiga_models[key])
+        .filter(m => m.agnus === agnus && m.denise === denise);
+    let base = candidates.find(m => m.motherboard === motherboard_v) || candidates[0] || null;
 
     // Agnus ECS 1MB + Denise OCS was a common A500 shipping variant
     if (!base && agnus === 'ECS_1MB' && denise === 'OCS') {
@@ -4002,9 +4060,12 @@ function update_model_from_hardware(preset=null) {
         chip: chip_v,
         slow: slow_v,
         fast: fast_v,
+        mobo: mobo_v,
+        z3: z3_v,
         cpu: String(cpu_v),
+        fpu: fpu_v,
         clock: clock_v,
-        bankMap: bankMap_v
+        motherboard: motherboard_v
     });
     show_current_model(CUSTOM_MODEL_KEY);
 }
@@ -4015,11 +4076,11 @@ let model_list = '';
 for (let key of Object.keys(amiga_models)) {
     model_list += model_entry_html(key);
 }
-$('#amiga_model_settings').append(`<div>model settings</div>`);
+$('#amiga_model_settings').append(`<div>computer</div>`);
 $('#amiga_model_settings').append(`
 <div class="dropdown mr-1 mt-3">
     <button id="button_OPT_AMIGA_MODEL" class="btn btn-primary dropdown-toggle text-right" type="button" data-toggle="dropdown" aria-haspopup="true" aria-expanded="false">
-    model
+    computer
     </button>
     <div id="choose_OPT_AMIGA_MODEL" class="dropdown-menu dropdown-menu-right" aria-labelledby="dropdownMenuButton">
     ${model_list}
@@ -4035,7 +4096,14 @@ $('#choose_OPT_AMIGA_MODEL').on('click', 'a', function () {
 
 show_current_model(current_model);
 
-$('#hardware_settings').append(`<div class="mt-4">hardware settings</div><span style="font-size: smaller;">(shuts machine down on agnus model or memory change)</span>`);
+function update_mobo_ram_visibility() {
+    $('#div_mobo_ram').toggle(has_ramsey(motherboard_names[wasm_get_config_item('MOBO.MODEL')]));
+}
+window.update_mobo_ram_visibility = update_mobo_ram_visibility;
+window.update_hardware_button = update_hardware_button;
+window.get_hardware_display = get_hardware_display;
+
+$('#hardware_settings').append(`<div class="mt-4">chip set</div><span style="font-size: smaller;">(shuts machine down on agnus model or memory change)</span>`);
 
 
 agnus_map = [
@@ -4073,15 +4141,19 @@ bind_config_choice("OPT_DENISE_REVISION", "denise revision",['OCS','ECS','AGA'],
 bind_config_choice("OPT_CHIP_RAM", "chip ram",['256', '512', '1024', '2048'],'2048', (v)=>format_ram(v), t=>parse_ram(t), null, ()=>update_model_from_hardware());
 bind_config_choice("OPT_SLOW_RAM", "slow ram",['0', '256', '512'],'0', (v)=>format_ram(v), t=>parse_ram(t), null, ()=>update_model_from_hardware());
 bind_config_choice("OPT_FAST_RAM", "fast ram",['0', '256', '512','1024', '2048', '8192'],'2048', (v)=>format_ram(v), t=>parse_ram(t), null, ()=>update_model_from_hardware());
+$('#hardware_settings').append("<div id='div_mobo_ram'></div>");
+bind_config_choice("OPT_MOBO_RAM", "motherboard ram",['0', '1024', '2048', '4096', '8192', '16384'],'0', (v)=>format_ram(v), t=>parse_ram(t), '#div_mobo_ram', ()=>update_model_from_hardware());
+bind_config_choice("OPT_Z3_RAM", "Z3 ram",['0', '16384', '32768', '65536', '131072', '262144'],'0', (v)=>format_ram(v), t=>parse_ram(t), '#div_mobo_ram', ()=>update_model_from_hardware());
+$('#div_mobo_ram').append(`<div style="font-size: smaller" class="ml-3 vbk_choice_text">
+motherboard ram and Z3 ram are only available on the A3000 and A4000 and are only addressable by a CPU with a 32 bit address bus (68020, 68030, 68LC040, 68040).
+</div>`);
+update_mobo_ram_visibility();
 
 $('#hardware_settings').append("<div id='divCPU' style='display:flex;flex-direction:row'></div>");
-bind_config_choice("OPT_CPU_REVISION", "CPU",[0,1,2,4], 0, 
-(v)=>{ return  v==4 ?`fake 030 for Settlers map size 8`:(68000+v*10)},
-(t)=>{
-    let val = t.toString().replace("fake 030 for Settlers map size 8","68030");
-    val = (val-68000)/10;
-    return val==3 ?4: val;
-}, "#divCPU", ()=>update_model_from_hardware());
+bind_config_choice("OPT_CPU_REVISION", "CPU", [0, 1, 2, 3, 4, 5, 6, 7, 8], 0,
+    v => cpu_revision_labels[v] ?? v,
+    t => cpu_revision_values[t] ?? Number(t),
+    "#divCPU", () => update_model_from_hardware());
 
 bind_config_choice("OPT_CPU_OVERCLOCKING", "",[0,2,3,4,5,6,8,12,14], 0, 
 (v)=>{ return Math.round((v==0?1:v)*7.09)+' MHz'},
@@ -4093,6 +4165,10 @@ bind_config_choice("OPT_CPU_OVERCLOCKING", "",[0,2,3,4,5,6,8,12,14], 0,
 $('#hardware_settings').append(`<div style="font-size: smaller" class="ml-3 vbk_choice_text">
 <span>7.09 Mhz</span> is the original speed of a stock A1000 or A500 machine. For effective overclocking be sure to enable fast ram and disable slow ram otherwise the overclocked CPU will get blocked by chipset DMA. CPU speed is proportional to energy consumption.
 </div>`);
+bind_config_choice("OPT_CPU_COPROCESSOR", "FPU", [0, 1, 2], 0,
+    v => fpu_labels[v] ?? v,
+    t => fpu_values[t] ?? Number(t),
+    null, () => update_model_from_hardware());
 
 
 
